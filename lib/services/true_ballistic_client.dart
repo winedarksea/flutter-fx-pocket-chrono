@@ -73,6 +73,25 @@ class TrueBallisticUuids {
   /// wrapped in literal double quotes, `"10297-00000-00000"` (19 bytes);
   /// [TrueBallisticParser.parseThirdParty] accepts both forms.
   static const String thirdParty = '0000162b-88ec-688c-644b-3fa706c0bb76';
+
+  /// Advertised-name prefix of the FxChr variant (seen as `FxChr20`).
+  ///
+  /// This unit uses the same 0x1623 / 0x1624 layout under a sibling UUID
+  /// base ending `…bb75` instead of `…bb76`. Its advert carries only the
+  /// flags, Device Information (0x180A) and the name, so the scan has to
+  /// match on the name here too. Case-sensitive: an all-caps `FXCHR…` name
+  /// is a different device.
+  static const String fxChrNamePrefix = 'FxChr';
+
+  /// FxChr data service. Observed GATT table (HCI capture against the
+  /// vendor app): 0x1624 read + notify, 0x1625 to 0x162A single-byte
+  /// read/write settings, no 0x162B. Unlike the True Ballistic's 0x1627 it
+  /// has no confirmed battery characteristic, so none is read.
+  static const String fxChrService = '00001623-88ec-688c-644b-3fa706c0bb75';
+
+  /// FxChr shot notifications. Idle frames are 3 zero bytes, sent about
+  /// every 250 ms whether or not a shot occurred.
+  static const String fxChrNotify = '00001624-88ec-688c-644b-3fa706c0bb75';
 }
 
 /// Drag model the chronograph fitted its BC against (0x0B byte 8).
@@ -365,7 +384,9 @@ class TrueBallisticParser {
 
   /// True when [name] looks like a True Ballistic chronograph.
   static bool matchesName(String? name) =>
-      name != null && name.startsWith(TrueBallisticUuids.namePrefix);
+      name != null &&
+      (name.startsWith(TrueBallisticUuids.namePrefix) ||
+          name.startsWith(TrueBallisticUuids.fxChrNamePrefix));
 }
 
 /// Owns the GATT connection to a single FX True Ballistic chronograph and
@@ -427,7 +448,11 @@ class TrueBallisticClient {
   /// substring test could let an unrelated UUID's tail match.
   static bool matchesAd(Iterable<String> serviceUuidsLower, String name) {
     if (TrueBallisticParser.matchesName(name)) return true;
-    return serviceUuidsLower.any((u) => u == TrueBallisticUuids.service);
+    return serviceUuidsLower.any(
+      (u) =>
+          u == TrueBallisticUuids.service ||
+          u == TrueBallisticUuids.fxChrService,
+    );
   }
 
   /// Connect to the given device, discover the shot service, subscribe to
@@ -483,10 +508,12 @@ class TrueBallisticClient {
       final services = await device.discoverServices();
       for (final s in services) {
         final serviceUuid = s.uuid.toString().toLowerCase();
-        if (serviceUuid == TrueBallisticUuids.service) {
+        if (serviceUuid == TrueBallisticUuids.service ||
+            serviceUuid == TrueBallisticUuids.fxChrService) {
           for (final c in s.characteristics) {
             final uuid = c.uuid.toString().toLowerCase();
-            if (uuid == TrueBallisticUuids.notify) {
+            if (uuid == TrueBallisticUuids.notify ||
+                uuid == TrueBallisticUuids.fxChrNotify) {
               // Install the listener BEFORE enabling notifications so a
               // shot arriving right after the CCCD write isn't lost.
               // Cancel before reassigning, in case firmware exposes the
@@ -576,6 +603,12 @@ class TrueBallisticClient {
       // Logged so anyone running from source can see the full decode.
       debugPrint('TrueBallisticClient: $shot');
       _shotController.add(shot);
+    } else if (value.any((b) => b != 0)) {
+      // Not idle and not a frame the parser knows. Logged raw so a firmware
+      // variant's shot format can be read off a device log.
+      final hex =
+          value.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ');
+      debugPrint('TrueBallisticClient: unparsed frame [$hex]');
     }
   }
 

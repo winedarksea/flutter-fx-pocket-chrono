@@ -510,5 +510,29 @@ void main() {
       );
       expect(TrueBallisticClient.matchesAd([], 'vXfS3c6k-99'), isTrue);
     });
+
+    test('matches the FxChr variant by name and by its bb75 service', () {
+      expect(TrueBallisticParser.matchesName('FxChr20'), isTrue);
+      expect(TrueBallisticClient.matchesAd([], 'FxChr20'), isTrue);
+      expect(
+        TrueBallisticClient.matchesAd(
+          ['00001623-88ec-688c-644b-3fa706c0bb75'],
+          'SomethingElse',
+        ),
+        isTrue,
+      );
+      // The real advert: Device Information only, name carries the match.
+      expect(
+        TrueBallisticClient.matchesAd(
+          ['0000180a-0000-1000-8000-00805f9b34fb'],
+          'SomethingElse',
+        ),
+        isFalse,
+      );
+    });
+
+    test('FxChr idle frames are not shots', () {
+      expect(TrueBallisticParser.parse([0x00, 0x00, 0x00]), isNull);
+    });
   });
 }
