@@ -531,8 +531,40 @@ void main() {
       );
     });
 
-    test('FxChr idle frames are not shots', () {
-      expect(TrueBallisticParser.parse([0x00, 0x00, 0x00]), isNull);
+    test('FxChr shot frames match the vendor app readout', () {
+      // HCI capture of seven shots, with the fps the vendor app showed.
+      const captured = <List<int>, int>{
+        [0x33, 0x1D, 0x09]: 622,
+        [0x41, 0x9C, 0x0A]: 798,
+        [0x41, 0xFE, 0x05]: 803,
+        [0x41, 0x3B, 0x0A]: 794,
+        [0x41, 0xFE, 0x0A]: 803,
+        [0x42, 0xC1, 0x0B]: 812,
+        [0x41, 0xFE, 0x0B]: 803,
+      };
+      captured.forEach((frame, fps) {
+        final shot = TrueBallisticParser.parseFxChr(frame)!;
+        expect(shot.velocityFps.round(), fps, reason: '$frame');
+        expect(shot.packetType, TrueBallisticParser.typeFxChr);
+        expect(shot.hertz, (frame[0] << 16) | (frame[1] << 8) | frame[2]);
+        expect(shot.bc, isNull);
+      });
+      // The vendor app also showed the last shot as 244.7 m/s.
+      expect(
+        TrueBallisticParser.parseFxChr([0x41, 0xFE, 0x0B])!.velocityMs,
+        closeTo(244.7, 0.05),
+      );
+    });
+
+    test('parseFxChr rejects idle and wrong-length frames', () {
+      expect(TrueBallisticParser.parseFxChr([0x00, 0x00, 0x00]), isNull);
+      expect(TrueBallisticParser.parseFxChr([0x41, 0xFE]), isNull);
+      expect(TrueBallisticParser.parseFxChr([0x41, 0xFE, 0x0B, 0x00]), isNull);
+      expect(TrueBallisticParser.parseFxChr([]), isNull);
+    });
+
+    test('the True Ballistic parser still ignores 3-byte frames', () {
+      expect(TrueBallisticParser.parse([0x41, 0xFE, 0x0B]), isNull);
     });
   });
 }

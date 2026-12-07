@@ -89,8 +89,9 @@ class TrueBallisticUuids {
   /// has no confirmed battery characteristic, so none is read.
   static const String fxChrService = '00001623-88ec-688c-644b-3fa706c0bb75';
 
-  /// FxChr shot notifications. Idle frames are 3 zero bytes, sent about
-  /// every 250 ms whether or not a shot occurred.
+  /// FxChr shot notifications: always 3 bytes, about every 250 ms. Idle
+  /// frames are all zero; a shot is one non-zero frame, decoded by
+  /// [TrueBallisticParser.parseFxChr].
   static const String fxChrNotify = '00001624-88ec-688c-644b-3fa706c0bb75';
 }
 
@@ -139,10 +140,12 @@ class TrueBallisticShot {
   final double velocityMs;
 
   /// Doppler frequency after the vendor's 10.525 GHz rescale, kept for
-  /// diagnostics — this is the number the FX apps display as "Hz".
+  /// diagnostics — this is the number the FX apps display as "Hz". For an
+  /// FxChr frame this is the raw uint24 velocity count instead.
   final int hertz;
 
-  /// Packet discriminator: 0x0A simple, 0x0B ballistic, 0x0C polynomial.
+  /// Packet discriminator: 0x0A simple, 0x0B ballistic, 0x0C polynomial,
+  /// or [TrueBallisticParser.typeFxChr] for an FxChr frame.
   final int packetType;
 
   /// Ballistic coefficient fitted on the device, in the units of [dragModel]
@@ -175,8 +178,10 @@ class TrueBallisticShot {
 
   @override
   String toString() {
-    final base = 'TrueBallisticShot(${velocityMs.toStringAsFixed(1)} m/s, '
-        '$hertz Hz, type 0x${packetType.toRadixString(16).toUpperCase()}';
+    final head = 'TrueBallisticShot(${velocityMs.toStringAsFixed(1)} m/s, ';
+    final base = packetType == TrueBallisticParser.typeFxChr
+        ? '${head}FxChr count $hertz'
+        : '$head$hertz Hz, type 0x${packetType.toRadixString(16).toUpperCase()}';
     if (bc == null) return '$base)';
     final model = dragModel?.label ?? 'model $dragModelId';
     return '$base, BC ${bc!.toStringAsFixed(3)} $model)';
@@ -234,6 +239,23 @@ class TrueBallisticParser {
 
   /// Polynomial: velocity + three drag coefficients. Coefficients discarded.
   static const int typePolynomial = 0x0C;
+
+  /// FxChr shot frame. Not a wire value: the FxChr sends no type byte, so
+  /// this tags its shots in [TrueBallisticShot.packetType].
+  static const int typeFxChr = 0x100;
+
+  /// Wire length of every FxChr frame, idle or shot.
+  static const int fxChrLength = 3;
+
+  /// m/s per count of an FxChr frame's big-endian uint24.
+  ///
+  /// Measured, not taken from vendor documentation. Seven shots captured
+  /// over HCI alongside the vendor app's readout: 0x331D09 = 622 fps,
+  /// 0x419C0A = 798, 0x41FE05 = 803, 0x413B0A = 794, 0x41FE0A = 803,
+  /// 0x42C10B = 812, 0x41FE0B = 803 (244.7 m/s). Velocity is proportional
+  /// to the count, and the displayed values bound this constant to
+  /// [5.6568e-5, 5.6591e-5]: within 0.03 m/s at 245 m/s.
+  static const double fxChrMsPerCount = 5.658e-5;
 
   /// Speed of light used by the sibling apps (exact SI value).
   static const double _c = 299792458.0;
@@ -317,6 +339,24 @@ class TrueBallisticParser {
           ? null
           : TrueBallisticDragModel.fromId(dragModelId),
       dragModelId: dragModelId,
+    );
+  }
+
+  /// Parses an FxChr frame ([TrueBallisticUuids.fxChrNotify]): one
+  /// big-endian uint24 proportional to velocity, with no type byte.
+  ///
+  /// Returns null for the all-zero idle frame and for any other length.
+  /// Kept apart from [parse] because a frame alone cannot say which device
+  /// sent it: a truncated True Ballistic packet is also 3 bytes.
+  static TrueBallisticShot? parseFxChr(List<int> bytes) {
+    if (bytes.length != fxChrLength) return null;
+    final raw = (bytes[0] << 16) | (bytes[1] << 8) | bytes[2];
+    if (raw == 0) return null;
+    // No garbage ceiling needed: a full-scale uint24 is about 949 m/s.
+    return TrueBallisticShot(
+      velocityMs: raw * fxChrMsPerCount,
+      hertz: raw,
+      packetType: typeFxChr,
     );
   }
 
@@ -519,7 +559,12 @@ class TrueBallisticClient {
               // Cancel before reassigning, in case firmware exposes the
               // same characteristic twice.
               await _shotSub?.cancel();
-              _shotSub = c.onValueReceived.listen(_onShotBytes);
+              final parseShot = uuid == TrueBallisticUuids.fxChrNotify
+                  ? TrueBallisticParser.parseFxChr
+                  : TrueBallisticParser.parse;
+              _shotSub = c.onValueReceived.listen(
+                (value) => _onShotBytes(value, parseShot),
+              );
               await _setNotifyWithRetry(c);
             } else if (uuid == TrueBallisticUuids.thirdParty) {
               // Optional on newer firmware. Same listener-before-CCCD
@@ -595,8 +640,11 @@ class TrueBallisticClient {
     }
   }
 
-  void _onShotBytes(List<int> value) {
-    final shot = TrueBallisticParser.parse(value);
+  void _onShotBytes(
+    List<int> value,
+    TrueBallisticShot? Function(List<int>) parseShot,
+  ) {
+    final shot = parseShot(value);
     // Unknown packet types and idle (0 Hz) frames parse to null — the
     // device emits both, and neither is a shot.
     if (shot != null) {
